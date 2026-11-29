@@ -1,5 +1,16 @@
 """AI API 호출만 담당하는 곳.
 
+두 가지 방법으로 부를 수 있다
+    1) 공식 SDK (anthropic 패키지). 설치되어 있으면 이쪽을 쓴다.
+    2) 표준 라이브러리 urllib. 패키지가 없으면 이쪽으로 넘어간다.
+
+왜 둘 다 두었나
+    평가는 공용 맥에서 진행된다. 그 컴퓨터에 pip install 을 할 수 있을지,
+    네트워크가 열려 있을지, 파이썬 환경이 외부 관리(externally-managed)인지 알 수 없다.
+    패키지 설치가 막히면 과제 시연 자체를 못 한다.
+    요청/응답 모양은 둘 다 같은 Messages API 라서, 없으면 직접 HTTP 로 보내면 된다.
+    설치되어 있으면 SDK 를 쓰는 것이 낫다. 재시도와 오류 타입을 알아서 처리해 준다.
+
 여기서는 git 을 모르고, 출력 모양도 모른다. '프롬프트를 받아 글자를 돌려준다' 만 한다.
 덕분에 프롬프트 조립(prompts.py)과 결과 검증(formatter.py)은 API 키 없이 테스트할 수 있다.
 
@@ -145,10 +156,11 @@ class AiClient:
         api_key = find_api_key()  # 키가 없으면 여기서 멈춘다
         try:
             import anthropic
-        except ImportError as exc:
-            raise ApiCallFailed(
-                "anthropic 패키지가 없습니다. pip install -r requirements.txt 로 설치하세요."
-            ) from exc
+        except ImportError:
+            # 패키지가 없으면 표준 라이브러리로 직접 보낸다. 위 모듈 설명 참고.
+            self._anthropic = None
+            self._client = _UrllibTransport(api_key, self.base_url, self.sends_temperature)
+            return self._client
         self._anthropic = anthropic
 
         headers = {}
@@ -179,6 +191,21 @@ class AiClient:
             temperature_sent = self.temperature
 
         self.call_count += 1
+
+        # 표준 라이브러리 경로. 오류를 ApiCallFailed 로 바꾸는 일은 그쪽에서 한다.
+        if anthropic is None:
+            text, usage = client.send(kwargs)
+            if not text:
+                raise ApiCallFailed("응답에 글자가 없습니다. (max-tokens 를 늘려 보세요)")
+            return AiResult(
+                base_url=self.base_url or "(기본값)",
+                text=text,
+                model=self.model,
+                input_tokens=usage.get("input_tokens", 0) or 0,
+                output_tokens=usage.get("output_tokens", 0) or 0,
+                temperature_sent=temperature_sent,
+            )
+
         try:
             response = client.messages.create(**kwargs)
         # 구체적인 것부터 넓은 것 순서로 잡는다. 순서를 바꾸면 뒤쪽이 안 걸린다.
@@ -215,3 +242,76 @@ class AiClient:
             output_tokens=getattr(usage, "output_tokens", 0) or 0,
             temperature_sent=temperature_sent,
         )
+
+
+class _UrllibTransport:
+    """anthropic 패키지가 없을 때 쓰는 대체 전송기. 표준 라이브러리만 쓴다.
+
+    Messages API 는 평범한 JSON POST 다.
+        POST {base_url}/v1/messages
+        헤더: x-api-key, anthropic-version, content-type
+        본문: {"model", "max_tokens", "system", "messages", ("temperature")}
+
+    파이썬 문법 메모
+        urllib.request.Request(...)   요청 객체를 만든다 (헤더/본문 포함)
+        urlopen(req)                  실제로 보내고 응답을 받는다
+        with ... as r:                다 쓰면 연결을 닫는다
+        HTTPError                     4xx/5xx 일 때 던져지는 예외. 본문을 e.read() 로 읽는다
+        URLError                      연결 자체가 안 될 때 (DNS, 네트워크)
+    """
+
+    DEFAULT_HOST = "https://api.anthropic.com"
+
+    def __init__(self, api_key: str, base_url: str | None, pin_version: bool) -> None:
+        self.api_key = api_key
+        self.base = (base_url or self.DEFAULT_HOST).rstrip("/")
+        # temperature 를 보낼 때는 옛 API 버전으로 고정해야 한다. 위 LEGACY_API_VERSION 주석 참고.
+        self.version = LEGACY_API_VERSION if pin_version else "2023-06-01"
+
+    def send(self, kwargs: dict) -> tuple[str, dict]:
+        import json
+        import urllib.error
+        import urllib.request
+
+        body = {
+            "model": kwargs["model"],
+            "max_tokens": kwargs["max_tokens"],
+            "system": kwargs["system"],
+            "messages": kwargs["messages"],
+        }
+        # SDK 경로에서는 extra_body 에 담아 두었다. 여기서는 본문에 바로 넣는다.
+        body.update(kwargs.get("extra_body") or {})
+
+        request = urllib.request.Request(
+            self.base + "/v1/messages",
+            data=json.dumps(body).encode("utf-8"),
+            headers={
+                "x-api-key": self.api_key,
+                "anthropic-version": self.version,
+                "content-type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=120) as response:
+                payload = json.load(response)
+        except urllib.error.HTTPError as exc:
+            detail = exc.read().decode("utf-8", "replace")[:300]
+            if exc.code == 401:
+                raise ApiCallFailed(f"인증 실패입니다. API Key 를 확인하세요. (401 / {detail})") from exc
+            if exc.code == 404:
+                raise ApiCallFailed(
+                    f"주소나 모델을 찾을 수 없습니다. --base-url / --model 을 확인하세요. (404 / {detail})"
+                ) from exc
+            if exc.code == 429:
+                raise ApiCallFailed(f"요청이 너무 많습니다. 잠시 뒤 다시 시도하세요. (429 / {detail})") from exc
+            raise ApiCallFailed(f"API 가 오류를 돌려줬습니다. status={exc.code} / {detail}") from exc
+        except urllib.error.URLError as exc:
+            raise ApiCallFailed(f"네트워크 연결에 실패했습니다. ({exc.reason})") from exc
+
+        text = "".join(
+            block.get("text", "")
+            for block in payload.get("content", [])
+            if block.get("type") == "text"
+        ).strip()
+        return text, payload.get("usage") or {}
