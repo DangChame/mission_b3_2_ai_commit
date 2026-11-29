@@ -37,10 +37,30 @@ from .errors import ApiCallFailed, MissingApiKey
 # 환경변수 이름. 앞에 있는 것부터 찾는다.
 API_KEY_ENVS = ("ANTHROPIC_API_KEY", "AI_API_KEY")
 
+# 다른 서버(게이트웨이)로 보낼 때 쓰는 주소.
+#
+# 코디세이가 과정 학습자에게 Anthropic 호환 API 키를 발급해 준다.
+# 키는 sk-cody-live-... 로 시작하고, api.anthropic.com 이 아니라 과정 서버로 보내야 한다.
+# "호환 방식: Anthropic" 이라 요청/응답 모양은 같고 주소만 다르다.
+# 그래서 SDK 를 그대로 쓰고 base_url 만 바꾼다.
+BASE_URL_ENVS = ("ANTHROPIC_BASE_URL", "AI_BASE_URL")
+
 # temperature 를 받아 주는 마지막 API 버전. SDK 기본값(2026-10-21)은 거절한다.
 LEGACY_API_VERSION = "2023-06-01"
 
-DEFAULT_MODEL = "claude-haiku-4-5"
+# 기본 모델.
+#
+# 코디세이가 발급해 주는 키를 쓸 때는 코디세이 모델 ID 를 써야 한다.
+# 같은 모델인데 이름이 다르다.
+#     코디세이 claude-haiku-4   = Claude Haiku 4.5  (토큰 차감 0.5배)
+#     코디세이 claude-sonnet-4  = Claude Sonnet 4.6 (1배)
+#     코디세이 claude-opus-4-7  = Claude Opus 4.7   (1.5배)
+# Anthropic 에 직접 붙을 때는 claude-haiku-4-5 처럼 원래 ID 를 쓴다.
+#
+# 기본값을 haiku 계열로 둔 이유
+#   - 토큰 차감이 가장 적다 (0.5배)
+#   - temperature 를 받는다. 과제가 그 옵션을 요구하는데 최신 모델은 받지 않는다.
+DEFAULT_MODEL = "claude-haiku-4"
 DEFAULT_MAX_TOKENS = 1024
 DEFAULT_TEMPERATURE = 0.3
 
@@ -48,10 +68,10 @@ DEFAULT_TEMPERATURE = 0.3
 NO_SAMPLING_PREFIXES = (
     "claude-opus-5",
     "claude-opus-4-6",
-    "claude-opus-4-7",
+    "claude-opus-4-7",   # 코디세이 claude-opus-4-7 도 여기 걸린다
     "claude-opus-4-8",
     "claude-sonnet-5",
-    "claude-sonnet-4-6",
+    "claude-sonnet-4",   # claude-sonnet-4-6 과 코디세이 claude-sonnet-4 를 같이 잡는다
     "claude-fable-5",
     "claude-mythos-5",
 )
@@ -59,6 +79,15 @@ NO_SAMPLING_PREFIXES = (
 
 def model_accepts_temperature(model: str) -> bool:
     return not model.startswith(NO_SAMPLING_PREFIXES)
+
+
+def find_base_url() -> str | None:
+    """환경변수에서 API 주소를 찾는다. 없으면 None (= SDK 기본값 api.anthropic.com)."""
+    for name in BASE_URL_ENVS:
+        value = os.environ.get(name)
+        if value and value.strip():
+            return value.strip().rstrip("/")
+    return None
 
 
 def find_api_key() -> str:
@@ -79,6 +108,7 @@ def find_api_key() -> str:
 
 @dataclass
 class AiResult:
+    base_url: str
     text: str
     model: str
     input_tokens: int
@@ -94,10 +124,13 @@ class AiClient:
         model: str = DEFAULT_MODEL,
         max_tokens: int = DEFAULT_MAX_TOKENS,
         temperature: float | None = DEFAULT_TEMPERATURE,
+        base_url: str | None = None,
     ) -> None:
         self.model = model
         self.max_tokens = max_tokens
         self.temperature = temperature
+        # 인자로 준 것이 우선, 없으면 환경변수, 그것도 없으면 SDK 기본값
+        self.base_url = (base_url or "").strip().rstrip("/") or find_base_url()
         self.call_count = 0
         self._client = None  # 실제로 부를 때 만든다 (키 없이 객체만 만들 수 있게)
 
@@ -122,7 +155,11 @@ class AiClient:
         if self.sends_temperature:
             # 이 버전 고정이 없으면 temperature 가 400 으로 거절된다. 위 주석 참고.
             headers["anthropic-version"] = LEGACY_API_VERSION
-        self._client = anthropic.Anthropic(api_key=api_key, default_headers=headers)
+
+        kwargs = {"api_key": api_key, "default_headers": headers}
+        if self.base_url:
+            kwargs["base_url"] = self.base_url
+        self._client = anthropic.Anthropic(**kwargs)
         return self._client
 
     def generate(self, system_prompt: str, user_prompt: str) -> AiResult:
@@ -171,6 +208,7 @@ class AiClient:
 
         usage = getattr(response, "usage", None)
         return AiResult(
+            base_url=self.base_url or "(SDK 기본값)",
             text=text,
             model=self.model,
             input_tokens=getattr(usage, "input_tokens", 0) or 0,

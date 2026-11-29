@@ -44,7 +44,12 @@ def build_parser() -> argparse.ArgumentParser:
             "--temperature",
             type=float,
             default=ai_client.DEFAULT_TEMPERATURE,
-            help=f"0 에 가까우면 일정하고 딱딱하게, 1 에 가까우면 다양하게 (기본값 {ai_client.DEFAULT_TEMPERATURE})",
+            help=f"0.0~1.0. 0 에 가까우면 일정하고 딱딱하게, 1 에 가까우면 다양하게 (기본값 {ai_client.DEFAULT_TEMPERATURE})",
+        )
+        target.add_argument(
+            "--base-url",
+            default=None,
+            help="API 주소. 코디세이 발급 키처럼 다른 서버를 쓸 때 (환경변수 ANTHROPIC_BASE_URL 로도 됨)",
         )
         target.add_argument(
             "--no-temperature",
@@ -168,13 +173,15 @@ def _run_generate(args: argparse.Namespace) -> int:
         model=args.model,
         max_tokens=args.max_tokens,
         temperature=temperature,
+        base_url=args.base_url,
     )
+    _info(f"API 주소: {client.base_url or '(SDK 기본값 api.anthropic.com)'}")
     if temperature is None:
         _info("temperature 를 보내지 않습니다 (--no-temperature).")
     elif not ai_client.model_accepts_temperature(args.model):
         _info(
             f"모델 '{args.model}' 은 temperature 를 받지 않아 보내지 않습니다. "
-            "temperature 차이를 보려면 --model claude-haiku-4-5 로 실행하세요."
+            "temperature 차이를 보려면 --model claude-haiku-4 로 실행하세요."
         )
     else:
         _info(
@@ -217,6 +224,15 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    # temperature 범위 검사.
+    #
+    # 코디세이 게이트웨이에 범위를 벗어난 값을 보내 보니 이렇게 돌려줬다.
+    #     400 invalid_request_error / "temperature: range: 0..1"
+    # 즉 파라미터가 실제로 전달되고 검증된다. 그 400 을 그대로 사용자에게 보여주는 것보다
+    # 요청을 보내기 전에 여기서 막는 쪽이 낫다. 토큰도 안 쓴다.
+    if getattr(args, "temperature", None) is not None and not (0.0 <= args.temperature <= 1.0):
+        parser.error(f"--temperature 는 0.0 ~ 1.0 사이여야 합니다 (받은 값: {args.temperature})")
 
     try:
         if args.command == "mask":

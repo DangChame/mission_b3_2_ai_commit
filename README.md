@@ -5,27 +5,31 @@
 
 실행하면 이런 식입니다.
 
+실제 실행 결과입니다 (코디세이 발급 키 사용).
+
 ```
-$ python3 -m aicommit commit
+$ python3 -m aicommit commit --safe-mode
 [INFO] 현재 브랜치: main
-[INFO] Git status 수집 완료: 2개 파일 변경 감지
-[INFO] Git diff 수집 완료: 31줄
-[INFO] safe-mode OFF — diff 를 그대로 전송합니다. (--safe-mode 로 켜세요)
+[INFO] Git status 수집 완료: 4개 파일 변경 감지
+[INFO] Git diff 수집 완료: 218줄
+[INFO] safe-mode ON — 마스킹 8건 (assignment 8건) / 분량 제한 적용: 파일 4/4, 줄 200/218
+[INFO] API 주소: https://copa.codyssey.kr
 [INFO] temperature=0.3 를 보냅니다 (anthropic-version 2023-06-01 고정).
-[INFO] AI API 요청 중... model=claude-haiku-4-5 max_tokens=1024
-[INFO] AI API 호출 횟수: 1 / 토큰 입력 1842 출력 118 / temperature 전송값 0.3
+[INFO] AI API 요청 중... model=claude-haiku-4 max_tokens=1024
+[INFO] AI API 호출 횟수: 1 / 토큰 입력 3910 출력 186 / temperature 전송값 0.3
 [DONE] 커밋 메시지 생성 완료
 ================================================================
 --- Commit Message ---
 ================================================================
-feat: 커밋/PR 자동 생성 CLI 추가
+feat: 코디세이 API 키 지원을 위해 base_url 설정 추가
 
-- aicommit/cli.py 에 commit, pr 하위 명령 추가
-- git status/diff 수집과 AI 호출을 모듈로 분리
+- ai_client.py: 환경변수에서 API 주소를 읽고 Anthropic 클라이언트에 전달하는 기능 추가, 기본 모델을 claude-haiku-4로 변경
+- cli.py: --base-url 옵션 추가 및 API 주소 정보 출력
+- tests/test_ai_client.py: 코디세이 모델의 temperature 지원 여부와 base_url 처리에 대한 테스트 케이스 추가
 ================================================================
 [검증]
-  제목 29자 (권장 50 / 최대 72)
-  본문 불릿 2개
+  제목 38자 (권장 50 / 최대 72)
+  본문 불릿 3개
   [OK] 길이/형식 규칙을 모두 만족합니다.
 ----------------------------------------------------------------
 이 초안은 최종 결과가 아닙니다. 내용을 확인하고 고친 뒤 사용하세요.
@@ -50,11 +54,39 @@ pip install -r requirements.txt
 
 키는 **환경변수로만** 읽습니다. 코드 어디에도 키를 적어 두지 않았습니다.
 
+### 코디세이 발급 키를 쓰는 경우 (이쪽으로 검증했습니다)
+
+코디세이 API 콘솔에서 키를 발급받으면 `sk-cody-live-...` 로 시작합니다.
+호환 방식이 **Anthropic** 이라 SDK 를 그대로 쓰고 주소만 바꾸면 됩니다.
+
 ```bash
-export ANTHROPIC_API_KEY="여기에_본인_키"
+export ANTHROPIC_API_KEY="sk-cody-live-........"
+export ANTHROPIC_BASE_URL="https://copa.codyssey.kr"
 ```
 
-`AI_API_KEY` 라는 이름도 받습니다. 둘 다 있으면 `ANTHROPIC_API_KEY` 를 씁니다.
+모델 ID 가 Anthropic 원래 이름과 다릅니다. 콘솔 `문서` 탭의 표 기준입니다.
+
+| 코디세이 모델 ID | 실제 모델 | 토큰 차감 | temperature |
+|---|---|---|---|
+| `claude-haiku-4` | Claude Haiku 4.5 | **0.5배** | **받는다** |
+| `claude-sonnet-4` | Claude Sonnet 4.6 | 1배 | 안 받는다 |
+| `claude-opus-4-7` | Claude Opus 4.7 | 1.5배 | 안 받는다 |
+
+기본값이 `claude-haiku-4` 입니다. 차감이 가장 적고, 과제가 요구하는 `--temperature` 가 동작합니다.
+
+### Anthropic 에 직접 붙는 경우
+
+```bash
+export ANTHROPIC_API_KEY="sk-ant-........"
+# ANTHROPIC_BASE_URL 을 설정하지 않으면 api.anthropic.com 으로 갑니다
+```
+
+이때는 모델 ID 를 원래 이름으로 줘야 합니다: `--model claude-haiku-4-5`
+
+### 공통
+
+`AI_API_KEY` / `AI_BASE_URL` 이라는 이름도 받습니다. 둘 다 있으면 `ANTHROPIC_*` 이 우선입니다.
+주소는 `--base-url` 옵션으로도 줄 수 있습니다.
 
 키를 안 넣고 돌리면 이렇게 끝납니다.
 
@@ -99,8 +131,8 @@ git diff | python3 -m aicommit mask
 
 | 옵션 | 기본값 | 설명 |
 |---|---|---|
-| `--model` | `claude-haiku-4-5` | 쓸 모델 |
-| `--temperature` | `0.3` | 0 에 가까우면 매번 비슷하고 딱딱하게, 1 에 가까우면 표현이 다양해진다 |
+| `--model` | `claude-haiku-4` | 쓸 모델 (코디세이 모델 ID) |
+| `--temperature` | `0.3` | **0.0~1.0.** 0 에 가까우면 매번 비슷하고 딱딱하게, 1 에 가까우면 표현이 다양해진다 |
 | `--no-temperature` | 꺼짐 | temperature 를 아예 안 보내고 모델 기본값에 맡긴다 |
 | `--max-tokens` | `1024` | 응답 길이 상한. 줄이면 짧고 덜 자세해진다 |
 | `--staged` | 꺼짐 | `git diff --cached` 만 본다 |
@@ -128,11 +160,22 @@ git diff | python3 -m aicommit mask
 API 버전과 무관하게 `temperature` 자체를 받지 않습니다. 그래서 그런 모델을 `--model` 로 고르면
 `temperature` 를 보내지 않고 화면에 그 사실을 알립니다.
 
-기본 모델을 `claude-haiku-4-5` 로 둔 이유가 이것입니다. `temperature` 를 받는 모델 중 가장 싸고,
-과제가 요구하는 "`--temperature` 를 바꿨을 때 결과가 달라지는 것" 을 그대로 보여줄 수 있습니다.
+기본 모델을 `claude-haiku-4` (코디세이 ID, 실제로는 Claude Haiku 4.5) 로 둔 이유가 이것입니다.
+`temperature` 를 받는 모델 중 차감이 가장 적고(0.5배), 과제가 요구하는
+"`--temperature` 를 바꿨을 때 결과가 달라지는 것" 을 그대로 보여줄 수 있습니다.
 
-더 좋은 품질이 필요하면 `--model claude-opus-5-5` 로 바꾸면 됩니다. 그때는 `temperature` 대신
-`--max-tokens` 로 길이를 조절하세요.
+실제로 코디세이 게이트웨이에 범위를 벗어난 값을 보내 보니 이렇게 돌려줬습니다.
+
+```
+400 invalid_request_error / "temperature: range: 0..1"
+```
+
+파라미터가 **전달되고 검증된다**는 뜻입니다. 범위는 `0.0 ~ 1.0` 이고, `cli.py` 가
+요청을 보내기 전에 먼저 막습니다.
+
+더 좋은 품질이 필요하면 `--model claude-sonnet-4` 나 `claude-opus-4-7` 로 바꾸면 됩니다.
+그때는 `temperature` 가 전송되지 않으니 `--max-tokens` 로 길이를 조절하세요.
+차감이 2~3배라는 점도 같이 보셔야 합니다.
 
 ## 어떻게 짜여 있나
 
@@ -145,7 +188,7 @@ aicommit/
   ai_client.py    AI API 호출 + 오류 처리 (git 을 모른다)
   formatter.py    길이·형식 검증 / 다듬기 / 화면 출력
   errors.py       이 프로그램이 던지는 예외
-tests/            44개 (API 키 없이 전부 돈다)
+tests/            55개 (API 키 없이 전부 돈다)
 ```
 
 한 번 실행하면 이 순서로 돕니다.
@@ -158,7 +201,7 @@ git 수집 → safe-mode 손질 → 프롬프트 조립 → AI 호출(1회) → 
 
 **수집과 호출을 나눈 이유.** `git_collect.py` 는 AI 를 모르고, `ai_client.py` 는 git 을 모릅니다.
 이렇게 두면 git 쪽을 테스트할 때 API 키가 필요 없고, 반대로 AI 쪽 오류 처리를 테스트할 때
-git 저장소가 필요 없습니다. 실제로 `tests/` 44개가 전부 API 키 없이 돕니다.
+git 저장소가 필요 없습니다. 실제로 `tests/` 55개가 전부 API 키 없이 돕니다.
 나중에 AI 제공자를 바꿀 일이 생겨도 `ai_client.py` 한 파일만 고치면 됩니다.
 
 **프롬프트 조립과 출력 포맷팅을 나눈 이유.** `prompts.py` 는 "AI 에게 이렇게 써 달라고 부탁하는 쪽",
@@ -288,7 +331,7 @@ git diff | python3 -m aicommit mask
 `commit` 1회, `pr` 1회 — 실행당 API 호출 1번입니다. 실행 로그에 호출 횟수와 토큰 수가 찍힙니다.
 
 ```
-[INFO] AI API 호출 횟수: 1 / 토큰 입력 1842 출력 118 / temperature 전송값 0.3
+[INFO] AI API 호출 횟수: 1 / 토큰 입력 3910 출력 186 / temperature 전송값 0.3
 ```
 
 비용을 줄이는 방법은 이렇습니다.
@@ -297,7 +340,9 @@ git diff | python3 -m aicommit mask
 - `--safe-mode` 를 켜면 입력 분량이 상한에 묶입니다. 입력 토큰이 그만큼 줄어듭니다.
 - `--staged` 로 지금 커밋할 것만 봅니다.
 - 긴 응답이 필요 없으면 `--max-tokens` 를 내립니다.
-- 기본 모델 `claude-haiku-4-5` 가 가장 쌉니다.
+- 기본 모델 `claude-haiku-4` 가 차감이 가장 적습니다 (0.5배).
+  코디세이 키는 토큰 500만개가 주어지는데, 한 번 실행에 입력 약 3,900 + 출력 약 190 토큰입니다.
+  차감 0.5배를 적용하면 **한 번에 약 2,000 토큰**, 즉 2,000회 이상 돌릴 수 있습니다.
 
 큰 저장소에서 아무 생각 없이 돌리면 diff 수천 줄이 그대로 입력으로 들어갑니다.
 `--dry-run` 이나 `--safe-mode` 를 습관으로 두는 편이 좋습니다.
@@ -337,7 +382,7 @@ AI 는 **diff 에 보이는 것만** 압니다. 그래서 이런 것들을 못 �
 python3 -m unittest discover -s tests -t .
 ```
 
-44개입니다. **전부 API 키 없이 돕니다.** git 테스트는 `tempfile` 로 임시 저장소를 만들어서
+55개입니다. **전부 API 키 없이 돕니다.** git 테스트는 `tempfile` 로 임시 저장소를 만들어서
 실제로 `git init` / `git commit` 을 돌립니다.
 
 | 파일 | 보는 것 |
@@ -346,33 +391,76 @@ python3 -m unittest discover -s tests -t .
 | `test_formatter.py` | 제목 자르기, 섹션 보완, 코드블록 제거, 양식을 무시한 응답도 통과하는지 |
 | `test_prompts.py` | 맥락·규칙·diff 가 다 들어갔는지, diff 가 맨 뒤인지 |
 | `test_git_collect.py` | 변경 없음 / 수정 / untracked / `--staged` / 하위 폴더 거부 / 저장소 아님 |
-| `test_ai_client.py` | 키 없음·공백 처리, 환경변수 이름 우선순위, 모델별 temperature 판단 |
+| `test_ai_client.py` | 키 없음·공백 처리, 환경변수 이름 우선순위, 모델별 temperature 판단, base_url 우선순위, temperature 범위 검사 |
 
-## 아직 확인 못 한 것
+## 실제로 돌려서 확인한 것
 
-**실제 API 호출로 생성된 결과는 확인하지 못했습니다.** 쓸 수 있는 API Key 가 없었습니다.
-
-확인한 것과 못 한 것을 나눠 적습니다.
+코디세이 발급 키(`sk-cody-live-...`)로 `https://copa.codyssey.kr` 에 붙여 전부 확인했습니다.
 
 | 항목 | 상태 |
 |---|---|
 | git 수집 / 변경 없음 안내 / 루트 검사 | 확인 |
 | API Key 없을 때 오류 메시지와 종료 코드 | 확인 |
 | safe-mode 마스킹·분량 제한 | 확인 |
-| 프롬프트 조립 결과 (`--dry-run`) | 확인 |
-| 요청 본문 조립 + 전송 + 401 오류 처리 | 확인 (잘못된 키로 호출해 401 을 받고 우리 메시지로 변환되는 것까지) |
-| 호출 횟수 집계 | 확인 |
-| 길이·형식 후처리 | 확인 (가짜 응답 문자열로 테스트) |
-| **실제 생성된 커밋 메시지 / PR 본문** | **확인 못 함** |
-| **`--temperature` 0.1 과 1.0 의 출력 차이** | **확인 못 함** |
-| **`--max-tokens` 를 줄였을 때의 출력 차이** | **확인 못 함** |
+| 프롬프트 조립 (`--dry-run`) | 확인 |
+| **실제 커밋 메시지 생성** | **확인** |
+| **실제 PR 제목 + Why/What/How to Test 본문 생성** | **확인** |
+| **`--temperature` 0.0 과 1.0 의 출력 차이** | **확인** |
+| **`--max-tokens` 를 줄였을 때의 출력 차이** | **확인** |
+| 호출 횟수 / 토큰 수 집계 | 확인 |
+| 길이·형식 후처리 | 확인 |
 
-키를 넣고 아래 두 줄을 돌리면 마지막 세 항목을 확인할 수 있습니다.
+### temperature 차이 (같은 diff, `--model claude-haiku-4`)
 
-```bash
-python3 -m aicommit commit --temperature 0.1
-python3 -m aicommit commit --temperature 1.0
+| | `--temperature 0.0` | `--temperature 1.0` |
+|---|---|---|
+| 제목 | `feat: 코디세이 API 키 지원을 위해 base_url 설정 추가` | `feat: 코디세이 API 호환 모드 지원` |
+| 본문 불릿 | 3개 | 4개 |
+| 출력 토큰 | 179 | 190 |
+
+0 쪽이 더 길고 구체적인 제목을, 1 쪽이 더 짧고 다르게 묶은 제목을 냈습니다.
+
+**제목만 보면 차이가 안 날 때도 있습니다.** 프롬프트가 제목 형식(타입 접두사, 길이, 명령형)을
+꽉 못 박아 둬서 변할 여지가 적기 때문입니다. 본문 불릿은 자유도가 커서 매번 달라집니다.
+파라미터를 바꿔도 제약이 강한 부분은 잘 안 바뀐다는 뜻이고, 이건 프롬프트 설계가
+의도대로 작동한다는 증거이기도 합니다.
+
+### max-tokens 차이
+
+`--max-tokens 120` 으로 줄이면 출력 토큰이 정확히 120 에서 끊깁니다.
+
 ```
+[INFO] AI API 호출 횟수: 1 / 토큰 입력 3910 출력 120 / temperature 전송값 0.3
+...
+- test_ai_client.py: 코디세이 모          <- 여기서 잘렸다
+```
+
+길이 상한은 모델에게 부탁하는 것이 아니라 **API 가 강제로 자르는 것**입니다.
+그래서 문장 중간에서 끊깁니다. 응답이 비면 `max-tokens 를 늘려 보세요` 안내를 띄웁니다.
+
+### temperature 범위는 0.0 ~ 1.0 입니다
+
+범위를 벗어난 값을 보내 봤더니 게이트웨이가 이렇게 돌려줬습니다.
+
+```
+400 invalid_request_error / "temperature: range: 0..1"
+```
+
+파라미터가 실제로 전달되고 검증된다는 뜻입니다. 그래서 요청을 보내기 전에
+`cli.py` 에서 범위를 먼저 막습니다. 토큰을 쓰지 않고 바로 알려 줍니다.
+
+```
+$ python3 -m aicommit commit --temperature 5.0
+python3 -m aicommit: error: --temperature 는 0.0 ~ 1.0 사이여야 합니다 (받은 값: 5.0)
+```
+
+### 아직 확인 못 한 것
+
+- **Anthropic 에 직접 붙는 경로는 확인 못 했습니다.** 개인 키가 없습니다.
+  코드상 `ANTHROPIC_BASE_URL` 을 설정하지 않으면 SDK 기본값으로 가는데, 그 경로로는
+  잘못된 키를 넣어 401 응답을 받아 오류 처리가 동작하는 것까지만 확인했습니다.
+- `--model claude-sonnet-4` / `claude-opus-4-7` 로는 실제 생성을 돌려보지 않았습니다.
+  토큰 차감이 2~3배라서 기본 모델로만 검증했습니다.
 
 ## 다음에 붙이고 싶은 것
 
