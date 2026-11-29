@@ -190,17 +190,17 @@ def _run_generate(args: argparse.Namespace) -> int:
         f"temperature 전송값 {result.temperature_sent}"
     )
 
-    context_hint = (
-        f"{', '.join(changes.files[:3]) or '변경 파일'} 등 "
-        f"{changes.file_count}개 파일 수정"
-    )
-
     if args.command == "commit":
-        print(f"[DONE] 커밋 메시지 생성 완료")
+        print("[DONE] 커밋 메시지 생성 완료")
         message = formatter.parse_commit(result.text, with_body)
         formatter.print_commit(message, with_body)
     else:
-        print(f"[DONE] PR 초안 생성 완료")
+        print("[DONE] PR 초안 생성 완료")
+        # 섹션이 비어 있을 때 '(자동 보완)' 불릿에 끼워 넣을 최소한의 맥락
+        context_hint = (
+            f"{', '.join(changes.files[:3]) or '변경 파일'} 등 "
+            f"{changes.file_count}개 파일 수정"
+        )
         draft = formatter.parse_pr(result.text, context_hint)
         formatter.print_pr(draft)
     return 0
