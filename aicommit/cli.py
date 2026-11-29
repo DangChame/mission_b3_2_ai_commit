@@ -47,6 +47,11 @@ def build_parser() -> argparse.ArgumentParser:
             help=f"0 에 가까우면 일정하고 딱딱하게, 1 에 가까우면 다양하게 (기본값 {ai_client.DEFAULT_TEMPERATURE})",
         )
         target.add_argument(
+            "--no-temperature",
+            action="store_true",
+            help="temperature 를 아예 보내지 않는다 (모델 기본값에 맡긴다)",
+        )
+        target.add_argument(
             "--max-tokens",
             type=int,
             default=ai_client.DEFAULT_MAX_TOKENS,
@@ -158,21 +163,26 @@ def _run_generate(args: argparse.Namespace) -> int:
         _info("dry-run 이라 API 를 부르지 않고 종료합니다. AI API 호출 횟수: 0")
         return 0
 
+    temperature = None if args.no_temperature else args.temperature
     client = ai_client.AiClient(
         model=args.model,
         max_tokens=args.max_tokens,
-        temperature=args.temperature,
+        temperature=temperature,
     )
-    if not ai_client.model_accepts_temperature(args.model):
+    if temperature is None:
+        _info("temperature 를 보내지 않습니다 (--no-temperature).")
+    elif not ai_client.model_accepts_temperature(args.model):
         _info(
             f"모델 '{args.model}' 은 temperature 를 받지 않아 보내지 않습니다. "
             "temperature 차이를 보려면 --model claude-haiku-4-5 로 실행하세요."
         )
+    else:
+        _info(
+            f"temperature={temperature} 를 보냅니다 "
+            f"(anthropic-version {ai_client.LEGACY_API_VERSION} 고정)."
+        )
 
-    _info(
-        f"AI API 요청 중... model={args.model} "
-        f"max_tokens={args.max_tokens} temperature={args.temperature}"
-    )
+    _info(f"AI API 요청 중... model={args.model} max_tokens={args.max_tokens}")
     result = client.generate(prompts.SYSTEM_PROMPT, user_prompt)
     _info(
         f"AI API 호출 횟수: {client.call_count} / "
@@ -197,6 +207,14 @@ def _run_generate(args: argparse.Namespace) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    # 표준출력을 한 줄씩 바로 내보낸다.
+    # 파이썬은 출력이 터미널이 아니면(파일/파이프) 글자를 모아 두는데,
+    # 그러면 stderr 로 가는 [ERROR] 가 먼저 찍혀서 순서가 뒤집혀 보인다.
+    try:
+        sys.stdout.reconfigure(line_buffering=True)
+    except (AttributeError, OSError):
+        pass
+
     parser = build_parser()
     args = parser.parse_args(argv)
 

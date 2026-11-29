@@ -7,12 +7,18 @@
     Anthropic Messages API. 공식 파이썬 SDK(anthropic)를 쓴다.
     pip install -r requirements.txt
 
-모델과 temperature 에 대해 (중요)
-    최신 모델(claude-opus-5-5 등)은 temperature 를 아예 받지 않고 400 오류를 돌려준다.
-    과제는 temperature 를 CLI 옵션으로 바꿀 수 있어야 한다고 요구하므로,
-    기본 모델을 temperature 를 받는 claude-haiku-4-5 로 두었다.
-    --model 로 바꿀 수 있고, temperature 를 받지 않는 모델을 고르면
-    temperature 를 보내지 않고 그 사실을 화면에 알린다.
+temperature 를 보내는 방법 (직접 확인한 내용, 2026-11-29)
+    설치된 anthropic SDK 2.14.0 은
+      - messages.create() 에 temperature 파라미터가 아예 없고 (TypeError 가 난다)
+      - 기본으로 anthropic-version: 2026-10-21 헤더를 보내는데,
+        그 API 버전은 temperature / top_p / top_k 를 모든 모델에서 400 으로 거절한다.
+    과제는 temperature 를 CLI 옵션으로 바꿀 수 있어야 한다고 요구한다. 그래서
+      - temperature 를 보낼 때만 anthropic-version 을 2023-06-01 로 고정하고
+      - extra_body={"temperature": ...} 로 요청 본문에 직접 실어 보낸다.
+    temperature 를 받지 않는 최신 모델을 --model 로 고르면 보내지 않고 화면에 알린다.
+    기본 모델은 temperature 를 받는 claude-haiku-4-5 로 두었다.
+    (--temperature 0 으로 주면 temperature 를 끄지 않고 0 을 보낸다.
+     아예 안 보내려면 --no-temperature 를 쓴다.)
 
 파이썬 문법 메모
     os.environ.get("A")        환경변수를 읽는다. 없으면 None.
@@ -30,6 +36,9 @@ from .errors import ApiCallFailed, MissingApiKey
 
 # 환경변수 이름. 앞에 있는 것부터 찾는다.
 API_KEY_ENVS = ("ANTHROPIC_API_KEY", "AI_API_KEY")
+
+# temperature 를 받아 주는 마지막 API 버전. SDK 기본값(2026-10-21)은 거절한다.
+LEGACY_API_VERSION = "2023-06-01"
 
 DEFAULT_MODEL = "claude-haiku-4-5"
 DEFAULT_MAX_TOKENS = 1024
@@ -92,6 +101,11 @@ class AiClient:
         self.call_count = 0
         self._client = None  # 실제로 부를 때 만든다 (키 없이 객체만 만들 수 있게)
 
+    @property
+    def sends_temperature(self) -> bool:
+        """이번 실행에서 temperature 를 실제로 보내는가."""
+        return self.temperature is not None and model_accepts_temperature(self.model)
+
     def _ensure_client(self):
         if self._client is not None:
             return self._client
@@ -103,7 +117,12 @@ class AiClient:
                 "anthropic 패키지가 없습니다. pip install -r requirements.txt 로 설치하세요."
             ) from exc
         self._anthropic = anthropic
-        self._client = anthropic.Anthropic(api_key=api_key)
+
+        headers = {}
+        if self.sends_temperature:
+            # 이 버전 고정이 없으면 temperature 가 400 으로 거절된다. 위 주석 참고.
+            headers["anthropic-version"] = LEGACY_API_VERSION
+        self._client = anthropic.Anthropic(api_key=api_key, default_headers=headers)
         return self._client
 
     def generate(self, system_prompt: str, user_prompt: str) -> AiResult:
@@ -117,8 +136,9 @@ class AiClient:
             "messages": [{"role": "user", "content": user_prompt}],
         }
         temperature_sent = None
-        if self.temperature is not None and model_accepts_temperature(self.model):
-            kwargs["temperature"] = self.temperature
+        if self.sends_temperature:
+            # SDK 2.x 에는 temperature 파라미터가 없어서 요청 본문에 직접 싣는다.
+            kwargs["extra_body"] = {"temperature": self.temperature}
             temperature_sent = self.temperature
 
         self.call_count += 1
